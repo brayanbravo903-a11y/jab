@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Tu jardín que nunca se marchita</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;1,500;1,600&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050816;
+      touch-action: none;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    #title-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: clamp(24px, 5.5vh, 66px);
+      padding-inline: 22px;
+      z-index: 10;
+    }
+    .garden-phrase {
+      font-family: "Cormorant Garamond", Georgia, serif;
+      font-style: italic;
+      font-weight: 600;
+      font-size: clamp(1.5rem, 4.7vw, 2.85rem);
+      line-height: 1.13;
+      letter-spacing: 0.03em;
+      text-align: center;
+      color: #fff6e8;
+      text-shadow:
+        0 0 18px rgba(255, 214, 150, 0.68),
+        0 0 44px rgba(244, 143, 177, 0.34),
+        0 4px 18px rgba(4, 7, 20, 0.96);
+      opacity: 0;
+      transform: translateY(10px);
+      animation: phraseIn 2.2s cubic-bezier(0.22, 1, 0.36, 1) 0.9s forwards,
+                 phraseGlow 5s ease-in-out 3.2s infinite alternate;
+    }
+    @keyframes phraseIn { to { opacity: 1; transform: translateY(0); } }
+    @keyframes phraseGlow {
+      from { text-shadow: 0 0 16px rgba(255, 214, 150, 0.52), 0 4px 18px rgba(4, 7, 20, 0.92); }
+      to   { text-shadow: 0 0 30px rgba(255, 232, 188, 0.90), 0 0 58px rgba(249, 168, 212, 0.42), 0 4px 22px rgba(4, 7, 20, 0.98); }
+    }
+  </style>
+</head>
+<body>
+  <div id="title-overlay">
+    <div class="garden-phrase">Tu jardín que nunca se marchita</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script>
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function detectQualityProfile() {
+      const cores = navigator.hardwareConcurrency || 4;
+      const mem = navigator.deviceMemory || 4;
+      const isTouch = window.matchMedia("(pointer: coarse)").matches;
+      const rawDpr = window.devicePixelRatio || 1;
+
+      if (mem <= 3 || cores <= 4) {
+        return {
+          tier: "low", dpr: Math.min(rawDpr, 1.35), maxDetailFlowers: 15000, lowFlowers: 7000,
+          fieldPoints: 210000, stars: 1100, pebbles: 440, lamps: 22, lanterns: 22, fireflies: 40,
+          texSize: 384, groundSegs: 72, swayStride: 2, lightScale: 0.94
+        };
+      }
+      if (isTouch && (mem <= 6 || cores <= 6)) {
+        return {
+          tier: "mid", dpr: Math.min(rawDpr, 1.75), maxDetailFlowers: 24000, lowFlowers: 12000,
+          fieldPoints: 360000, stars: 1450, pebbles: 540, lamps: 26, lanterns: 28, fireflies: 52,
+          texSize: 512, groundSegs: 88, swayStride: 1, lightScale: 1.0
+        };
+      }
+      return {
+        tier: "high", dpr: Math.min(rawDpr, 2), maxDetailFlowers: 34000, lowFlowers: 18000,
+        fieldPoints: 520000, stars: 1800, pebbles: 640, lamps: 28, lanterns: 32, fireflies: 65,
+        texSize: 512, groundSegs: 100, swayStride: 1, lightScale: 1.04
+      };
+    }
+
+    const profile = detectQualityProfile();
+    const rnd = mulberry32(4626101);
+    const dpr = profile.dpr;
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x0b1228, 0.0105);
+
+    const camera = new THREE.PerspectiveCamera(47, window.innerWidth / window.innerHeight, 0.1, 290);
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: "high-performance"
+    });
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.24 * profile.lightScale;
+    document.body.appendChild(renderer.domElement);
+
+    renderer.domElement.addEventListener("webglcontextlost", (e) => e.preventDefault());
+
+    function makeDiscTexture(stops, size = 128) {
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      const ctx = c.getContext("2d");
+      const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      for (const [pos, col] of stops) g.addColorStop(pos, col);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      return new THREE.CanvasTexture(c);
+    }
+
+    function makeWarmGlowTex(size = 256) {
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      const ctx = c.getContext("2d");
+      const g = ctx.createRadialGradient(size * 0.5, size * 0.45, 2, size * 0.5, size * 0.5, size * 0.5);
+      g.addColorStop(0.0, "rgba(255, 244, 208, 0.98)");
+      g.addColorStop(0.24, "rgba(255, 198, 118, 0.58)");
+      g.addColorStop(0.58, "rgba(232, 134, 72, 0.20)");
+      g.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      return new THREE.CanvasTexture(c);
+    }
+
+    function makeNoiseBumpTex(size = 256, repeatX = 24, repeatY = 24) {
+      const c = document.createElement("canvas");
+      c.width = c.height = size;
+      const ctx = c.getContext("2d");
+      const img = ctx.createImageData(size, size);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = Math.floor(rnd() * 255);
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+        img.data[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(repeatX, repeatY);
+      return tex;
+    }
+
+    function makeMeadowTex() {
+      const s = profile.texSize, c = document.createElement("canvas");
+      c.width = c.height = s;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#0b1c14";
+      ctx.fillRect(0, 0, s, s);
+      const patches = profile.tier === "low" ? 240 : 380;
+      for (let i = 0; i < patches; i++) {
+        const x = rnd() * s, y = rnd() * s, r = (12 + rnd() * 38) * (s / 512);
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, rnd() > 0.55 ? "rgba(42,80,54,0.18)" : "rgba(10,24,18,0.24)");
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      }
+      const grains = profile.tier === "low" ? 11000 : 22000;
+      for (let i = 0; i < grains; i++) {
+        const x = rnd() * s, y = rnd() * s, r = 0.5 + rnd() * 2.2;
+        const k = rnd();
+        ctx.fillStyle = k < 0.45 ? "rgba(10,30,20,0.68)" : k < 0.8 ? "rgba(28,68,45,0.46)" : "rgba(68,114,74,0.24)";
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(54, 54);
+      return tex;
+    }
+
+    function makeRealisticPathTex() {
+      const w = profile.texSize, h = w * 2, c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const ctx = c.getContext("2d");
+
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0.0, "#1d1510");
+      grad.addColorStop(0.14, "#4b3b2e");
+      grad.addColorStop(0.32, "#76614f");
+      grad.addColorStop(0.5, "#655344");
+      grad.addColorStop(0.68, "#76614f");
+      grad.addColorStop(0.86, "#4b3b2e");
+      grad.addColorStop(1.0, "#1d1510");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.fillStyle = "rgba(24, 16, 11, 0.25)";
+      ctx.fillRect(w * 0.26, 0, w * 0.11, h);
+      ctx.fillRect(w * 0.63, 0, w * 0.11, h);
+
+      const grains = profile.tier === "low" ? 13000 : 25000;
+      for (let i = 0; i < grains; i++) {
+        const x = rnd() * w, y = rnd() * h, r = 0.5 + rnd() * 2.6;
+        const k = rnd();
+        ctx.fillStyle = k < 0.35 ? "rgba(22,15,10,0.50)" : k < 0.72 ? "rgba(156,132,106,0.35)" : "rgba(222,198,168,0.26)";
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(1, 30);
+      return tex;
+    }
+
+    function makeStoneTex() {
+      const s = 256, c = document.createElement("canvas");
+      c.width = c.height = s;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#8a7f74";
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 3800; i++) {
+        const x = rnd() * s, y = rnd() * s, r = 0.6 + rnd() * 2.3;
+        ctx.fillStyle = rnd() > 0.5 ? "rgba(255,244,226,0.18)" : "rgba(28,22,18,0.26)";
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(2, 2);
+      return tex;
+    }
+
+    function makeRealisticFlowerTex() {
+      const s = 256, c = document.createElement("canvas");
+      c.width = c.height = s;
+      const ctx = c.getContext("2d");
+
+      const stemGrad = ctx.createLinearGradient(s * 0.49, s, s * 0.51, s * 0.35);
+      stemGrad.addColorStop(0, "#123220");
+      stemGrad.addColorStop(0.55, "#286644");
+      stemGrad.addColorStop(1, "#499c6b");
+      ctx.strokeStyle = stemGrad;
+      ctx.lineWidth = 5.6;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(s * 0.5, s * 0.99);
+      ctx.quadraticCurveTo(s * 0.48, s * 0.68, s * 0.5, s * 0.36);
+      ctx.stroke();
+
+      function drawLeaf(cx, cy, rx, ry, rot) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(rot);
+        const lg = ctx.createLinearGradient(-rx, 0, rx, 0);
+        lg.addColorStop(0, "#143f27");
+        lg.addColorStop(0.55, "#2d754c");
+        lg.addColorStop(1, "#55ab79");
+        ctx.fillStyle = lg;
+        ctx.beginPath();
+        ctx.moveTo(-rx, 0);
+        ctx.quadraticCurveTo(0, -ry * 1.45, rx, 0);
+        ctx.quadraticCurveTo(0, ry * 1.45, -rx, 0);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(218,248,228,0.28)";
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.moveTo(-rx * 0.82, 0);
+        ctx.lineTo(rx * 0.82, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+      drawLeaf(s * 0.37, s * 0.78, 24, 7.5, -0.5);
+      drawLeaf(s * 0.63, s * 0.68, 22, 7.0, 0.46);
+
+      ctx.save();
+      ctx.translate(s * 0.5, s * 0.33);
+      const petals = 7;
+      for (let i = 0; i < petals; i++) {
+        ctx.save();
+        ctx.rotate((i / petals) * Math.PI * 2);
+        const pg = ctx.createLinearGradient(0, -s * 0.01, 0, -s * 0.27);
+        pg.addColorStop(0.0, "rgba(255,214,138,0.85)");
+        pg.addColorStop(0.32, "rgba(255,255,255,0.96)");
+        pg.addColorStop(0.85, "rgba(244,234,242,0.88)");
+        pg.addColorStop(1.0, "rgba(255,255,255,0)");
+        ctx.fillStyle = pg;
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.01);
+        ctx.bezierCurveTo(-s * 0.095, -s * 0.09, -s * 0.085, -s * 0.24, 0, -s * 0.27);
+        ctx.bezierCurveTo(s * 0.085, -s * 0.24, s * 0.095, -s * 0.09, 0, -s * 0.01);
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(120, 75, 90, 0.14)";
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.03);
+        ctx.lineTo(0, -s * 0.22);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const center = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 0.075);
+      center.addColorStop(0, "#fff5bd");
+      center.addColorStop(0.6, "#e69419");
+      center.addColorStop(1, "rgba(130,58,8,0)");
+      ctx.fillStyle = center;
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.075, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+
+      return new THREE.CanvasTexture(c);
+    }
+
+    function makeCrossedFlowerGeometry(w = 0.52, h = 0.78) {
+      const p1 = new THREE.PlaneGeometry(w, h);
+      p1.translate(0, h * 0.48, 0);
+
+      const p2 = new THREE.PlaneGeometry(w, h);
+      p2.rotateY(Math.PI * 0.42);
+      p2.translate(0, h * 0.48, 0);
+
+      const g1 = p1.toNonIndexed();
+      const g2 = p2.toNonIndexed();
+
+      const pos = new Float32Array(g1.attributes.position.count * 3 + g2.attributes.position.count * 3);
+      const norm = new Float32Array(pos.length);
+      const uv = new Float32Array(g1.attributes.uv.count * 2 + g2.attributes.uv.count * 2);
+
+      pos.set(g1.attributes.position.array, 0);
+      pos.set(g2.attributes.position.array, g1.attributes.position.array.length);
+
+      norm.set(g1.attributes.normal.array, 0);
+      norm.set(g2.attributes.normal.array, g1.attributes.normal.array.length);
+
+      uv.set(g1.attributes.uv.array, 0);
+      uv.set(g2.attributes.uv.array, g1.attributes.uv.array.length);
+
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      merged.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+      merged.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+      return merged;
+    }
+
+    function makeLanternSpriteTex() {
+      const s = 128, c = document.createElement("canvas");
+      c.width = c.height = s;
+      const ctx = c.getContext("2d");
+      const halo = ctx.createRadialGradient(s * 0.5, s * 0.52, 2, s * 0.5, s * 0.52, s * 0.48);
+      halo.addColorStop(0, "rgba(255,232,168,0.88)");
+      halo.addColorStop(0.45, "rgba(255,158,92,0.32)");
+      halo.addColorStop(1, "rgba(255,120,70,0)");
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, s, s);
+      ctx.fillStyle = "#ffe8b0";
+      ctx.beginPath();
+      ctx.roundRect(s * 0.41, s * 0.36, s * 0.18, s * 0.28, 6);
+      ctx.fill();
+      return new THREE.CanvasTexture(c);
+    }
+
+    const meadowTex = makeMeadowTex();
+    const pathTex = makeRealisticPathTex();
+    const stoneTex = makeStoneTex();
+    const flowerTex = makeRealisticFlowerTex();
+    const meadowBump = makeNoiseBumpTex(256, 54, 54);
+    const pathBump = makeNoiseBumpTex(256, 5, 44);
+    const warmGlowTex = makeWarmGlowTex(256);
+    const starTex = makeDiscTexture([
+      [0.0, "rgba(255,255,255,1)"],
+      [0.35, "rgba(225,238,255,0.72)"],
+      [1.0, "rgba(225,238,255,0)"]
+    ], 64);
+    const fireflyTex = makeDiscTexture([
+      [0.0, "rgba(255,244,196,1)"],
+      [0.26, "rgba(255,186,102,0.55)"],
+      [1.0, "rgba(255,130,60,0)"]
+    ], 96);
+    const lanternTex = makeLanternSpriteTex();
+
+    // 1. Cielo nocturno
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vDir = normalize(wp.xyz);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        uniform float uTime;
+        float hash(vec3 p) {
+          p = fract(p * 0.3183099 + 0.1); p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+        float noise(vec3 x) {
+          vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(hash(i), hash(i+vec3(1,0,0)), f.x), mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
+            mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x), mix(hash(i+vec3(0,1,1)), hash(i+vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }
+        void main() {
+          float h = clamp(vDir.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 col = mix(vec3(0.16, 0.12, 0.25), vec3(0.05, 0.11, 0.26), smoothstep(0.49, 0.69, h));
+          col = mix(col, vec3(0.012, 0.025, 0.095), smoothstep(0.67, 0.96, h));
+          float mwCoord = dot(vDir, normalize(vec3(-0.32, 0.62, -0.72)));
+          float mw = exp(-mwCoord * mwCoord * 24.0);
+          float n = noise(vDir * 8.0 + vec3(0.0, uTime * 0.01, 0.0));
+          col += mix(vec3(0.14, 0.20, 0.44), vec3(0.42, 0.24, 0.46), noise(vDir * 16.0)) * mw * (0.35 + 0.65 * n) * 0.55;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    scene.add(new THREE.Mesh(new THREE.SphereGeometry(230, 44, 30), skyMat));
+
+    // Luna
+    const moonGroup = new THREE.Group();
+    moonGroup.add(new THREE.Sprite(new THREE.SpriteMaterial({
+      map: makeDiscTexture([
+        [0.0, "rgba(255,244,212,0.46)"],
+        [0.45, "rgba(255,224,185,0.15)"],
+        [1.0, "rgba(0,0,0,0)"]
+      ], 256),
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+    })).scale.set(26, 26, 1));
+    moonGroup.add(new THREE.Sprite(new THREE.SpriteMaterial({
+      map: makeDiscTexture([
+        [0.0, "rgba(255,253,242,0.98)"],
+        [0.72, "rgba(242,231,204,0.88)"],
+        [1.0, "rgba(215,200,175,0.0)"]
+      ], 256),
+      transparent: true, depthWrite: false
+    })).scale.set(8.2, 8.2, 1));
+    moonGroup.position.set(-14, 32, -160);
+    scene.add(moonGroup);
+
+    // Estrellas
+    const starPos = new Float32Array(profile.stars * 3);
+    const starCol = new Float32Array(profile.stars * 3);
+    for (let i = 0; i < profile.stars; i++) {
+      const th = rnd() * Math.PI * 2;
+      const ph = Math.acos(0.06 + rnd() * 0.94);
+      const r = 120 + rnd() * 55;
+      starPos[i * 3] = r * Math.sin(ph) * Math.cos(th);
+      starPos[i * 3 + 1] = r * Math.cos(ph) + 4;
+      starPos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th) - 25;
+      const warm = rnd() > 0.7;
+      starCol[i * 3] = warm ? 1.0 : 0.84;
+      starCol[i * 3 + 1] = warm ? 0.92 : 0.91;
+      starCol[i * 3 + 2] = warm ? 0.78 : 1.0;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
+    starGeo.setAttribute("color", new THREE.BufferAttribute(starCol, 3));
+    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({
+      map: starTex, size: 1.2, vertexColors: true, transparent: true, opacity: 0.94,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    })));
+
+    // 2. Pradera y camino
+    function pathXAtZ(z) {
+      return Math.sin(z * 0.085) * 3.4 + Math.cos(z * 0.038) * 1.3;
+    }
+    function groundYAt(x, z) {
+      const d = Math.abs(x - pathXAtZ(z));
+      const flat = Math.min(1, Math.max(0, (d - 1.5) / 5.5));
+      const hills = Math.sin(x * 0.08) * Math.cos(z * 0.065) * 0.65 + Math.sin(z * 0.035) * 0.75;
+      return hills * flat;
+    }
+
+    const segs = profile.groundSegs;
+    const groundGeo = new THREE.PlaneGeometry(280, 280, segs, segs);
+    groundGeo.rotateX(-Math.PI / 2);
+    const gPos = groundGeo.attributes.position;
+    for (let i = 0; i < gPos.count; i++) {
+      const x = gPos.getX(i), z = gPos.getZ(i) - 70;
+      gPos.setXYZ(i, x, groundYAt(x, z), z);
+    }
+    groundGeo.computeVertexNormals();
+    scene.add(new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({
+      map: meadowTex, bumpMap: meadowBump, bumpScale: 0.16, roughness: 0.94, metalness: 0.04
+    })));
+
+    const pathGeo = new THREE.PlaneGeometry(3.35, 220, 18, 180);
+    pathGeo.rotateX(-Math.PI / 2);
+    const pPos = pathGeo.attributes.position;
+    for (let i = 0; i < pPos.count; i++) {
+      const lx = pPos.getX(i), z = pPos.getZ(i) - 52;
+      const cx = pathXAtZ(z);
+      const edgeNorm = Math.abs(lx) / 1.675;
+      const crown = Math.cos(edgeNorm * Math.PI * 0.5) * 0.05;
+      pPos.setXYZ(i, cx + lx, groundYAt(cx + lx, z) + crown, z);
+    }
+    pathGeo.computeVertexNormals();
+    scene.add(new THREE.Mesh(pathGeo, new THREE.MeshStandardMaterial({
+      map: pathTex, bumpMap: pathBump, bumpScale: 0.24, roughness: 0.90, metalness: 0.05
+    })));
+
+    // Piedras de borde
+    const dummy = new THREE.Object3D();
+    const pebbleInst = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(0.125, 1),
+      new THREE.MeshStandardMaterial({
+        map: stoneTex, bumpMap: pathBump, bumpScale: 0.15, roughness: 0.84, metalness: 0.05
+      }),
+      profile.pebbles
+    );
+    const pCol = new THREE.Color();
+    for (let i = 0; i < profile.pebbles; i++) {
+      const z = 38 - rnd() * 150;
+      const cx = pathXAtZ(z);
+      const side = rnd() < 0.5 ? -1 : 1;
+      const x = cx + side * (1.46 + rnd() * 0.36);
+      dummy.position.set(x, groundYAt(x, z) - 0.015, z);
+      dummy.scale.set(0.55 + rnd() * 0.85, 0.12 + rnd() * 0.16, 0.55 + rnd() * 0.85);
+      dummy.rotation.set(rnd() * 0.22, rnd() * Math.PI * 2, rnd() * 0.22);
+      dummy.updateMatrix();
+      pebbleInst.setMatrixAt(i, dummy.matrix);
+      pCol.setHSL(0.08, 0.15, 0.48 + rnd() * 0.18);
+      pebbleInst.setColorAt(i, pCol);
+    }
+    pebbleInst.instanceMatrix.needsUpdate = true;
+    if (pebbleInst.instanceColor) pebbleInst.instanceColor.needsUpdate = true;
+    scene.add(pebbleInst);
+
+    // 3. Iluminación y farolas detalladas (más seguidas y visibles)
+    scene.add(new THREE.HemisphereLight(0x88a4e8, 0x261a18, 1.18 * profile.lightScale));
+    const moonLight = new THREE.DirectionalLight(0xd2e4ff, 0.96 * profile.lightScale);
+    moonLight.position.set(-18, 32, -28);
+    scene.add(moonLight);
+
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x2b2429, roughness: 0.55, metalness: 0.65 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0x8a6a3e, roughness: 0.42, metalness: 0.72 });
+    const glassMat = new THREE.MeshBasicMaterial({ color: 0xffe6ad });
+    const lampPosts = [];
+
+    for (let i = 0; i < profile.lamps; i++) {
+      const z = 34 - i * 6.2;
+      const cx = pathXAtZ(z);
+      const side = i % 2 === 0 ? -1 : 1;
+      const x = cx + side * 1.74;
+      const y = groundYAt(x, z);
+
+      const postGroup = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 0.24, 8), ironMat);
+      base.position.y = 0.12;
+      postGroup.add(base);
+
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.052, 1.24, 8), ironMat);
+      stem.position.y = 0.84;
+      postGroup.add(stem);
+
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.06, 0.09, 8), brassMat);
+      collar.position.y = 1.44;
+      postGroup.add(collar);
+
+      const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.105, 0.30, 6), glassMat);
+      lantern.position.y = 1.62;
+      postGroup.add(lantern);
+
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.15, 6), ironMat);
+      roof.position.y = 1.84;
+      postGroup.add(roof);
+
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), brassMat);
+      finial.position.y = 1.93;
+      postGroup.add(finial);
+
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: warmGlowTex, transparent: true, opacity: 0.80,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      }));
+      halo.position.y = 1.62;
+      halo.scale.set(3.4, 3.4, 1);
+      postGroup.add(halo);
+
+      const pool = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.8, 3.8),
+        new THREE.MeshBasicMaterial({
+          map: warmGlowTex, transparent: true, opacity: 0.24,
+          blending: THREE.AdditiveBlending, depthWrite: false
+        })
+      );
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(-side * 0.45, 0.04, 0);
+      postGroup.add(pool);
+
+      postGroup.position.set(x, y, z);
+      scene.add(postGroup);
+      lampPosts.push({ halo, pool, phase: rnd() * Math.PI * 2 });
+    }
+
+    // 4. Flores realistas paradas con volumen cruzado
+    const palette = [
+      0xf5c869, 0xf29cb5, 0xc6a8f0, 0x9ad8d4,
+      0xf4a87e, 0xfaf2e8, 0xe88a9e, 0xffe096
+    ];
+    const fCol = new THREE.Color();
+
+    const fGeo = makeCrossedFlowerGeometry(0.52, 0.78);
+    const flowerInst = new THREE.InstancedMesh(fGeo, new THREE.MeshBasicMaterial({
+      map: flowerTex, transparent: true, alphaTest: 0.28, side: THREE.DoubleSide
+    }), profile.maxDetailFlowers);
+
+    const occupied = new Set();
+    const flowerData = [];
+    let placed = 0;
+    const cellScale = profile.tier === "low" ? 0.92 : profile.tier === "mid" ? 0.80 : 0.72;
+
+    for (let attempt = 0; attempt < profile.maxDetailFlowers * 4.5 && placed < profile.maxDetailFlowers; attempt++) {
+      const z = 36 - Math.pow(rnd(), 1.12) * 150;
+      const cx = pathXAtZ(z);
+      const side = rnd() < 0.5 ? -1 : 1;
+      const dist = 1.54 + Math.pow(rnd(), 1.35) * 38;
+      const x = cx + side * dist;
+
+      const cell = (dist < 16 ? 0.28 : 0.58) * cellScale;
+      const key = `${Math.round(x / cell)},${Math.round(z / cell)}`;
+      if (occupied.has(key)) continue;
+      occupied.add(key);
+
+      const y = groundYAt(x, z) - 0.03;
+      const sc = (0.28 + Math.pow(rnd(), 1.5) * 0.62) * (dist < 6 ? 0.84 : 1.0);
+      const rotY = rnd() * Math.PI * 2;
+      const phase = rnd() * Math.PI * 2;
+
+      dummy.position.set(x, y, z);
+      dummy.scale.set(sc, sc, sc);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.updateMatrix();
+      flowerInst.setMatrixAt(placed, dummy.matrix);
+
+      fCol.setHex(palette[Math.floor(rnd() * palette.length)]);
+      flowerInst.setColorAt(placed, fCol);
+      flowerData.push({ x, y, z, sc, rotY, phase });
+      placed++;
+    }
+    flowerInst.count = placed;
+    flowerInst.instanceMatrix.needsUpdate = true;
+    if (flowerInst.instanceColor) flowerInst.instanceColor.needsUpdate = true;
+    scene.add(flowerInst);
+
+    // 4b. Flores bajas erguidas para tapar huecos entre tallos altos (sin acostarlas)
+    const lowGeo = makeCrossedFlowerGeometry(0.32, 0.40);
+    const lowInst = new THREE.InstancedMesh(lowGeo, new THREE.MeshBasicMaterial({
+      map: flowerTex, transparent: true, alphaTest: 0.30, side: THREE.DoubleSide
+    }), profile.lowFlowers);
+    for (let i = 0; i < profile.lowFlowers; i++) {
+      const z = 36 - Math.pow(rnd(), 1.08) * 115;
+      const cx = pathXAtZ(z);
+      const side = rnd() < 0.5 ? -1 : 1;
+      const dist = 1.52 + Math.pow(rnd(), 1.32) * 26;
+      const x = cx + side * dist;
+      const y = groundYAt(x, z) - 0.05;
+      const sc = 0.55 + rnd() * 0.65;
+      dummy.position.set(x, y, z);
+      dummy.scale.set(sc, sc, sc);
+      dummy.rotation.set((rnd() - 0.5) * 0.14, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.14);
+      dummy.updateMatrix();
+      lowInst.setMatrixAt(i, dummy.matrix);
+      fCol.setHex(palette[Math.floor(rnd() * palette.length)]);
+      lowInst.setColorAt(i, fCol);
+    }
+    lowInst.instanceMatrix.needsUpdate = true;
+    if (lowInst.instanceColor) lowInst.instanceColor.needsUpdate = true;
+    scene.add(lowInst);
+
+    // 5. Manto floral en GPU
+    const fieldCount = profile.fieldPoints;
+    const mPos = new Float32Array(fieldCount * 3);
+    const mCol = new Float32Array(fieldCount * 3);
+    const mSeed = new Float32Array(fieldCount);
+
+    for (let i = 0; i < fieldCount; i++) {
+      const z = 38 - Math.pow(rnd(), 1.05) * 205;
+      const cx = pathXAtZ(z);
+      const side = rnd() < 0.5 ? -1 : 1;
+      const dist = 1.52 + Math.pow(rnd(), 1.25) * 105;
+      const x = cx + side * dist;
+      const y = groundYAt(x, z) + 0.08 + rnd() * 0.28;
+
+      mPos[i * 3] = x;
+      mPos[i * 3 + 1] = y;
+      mPos[i * 3 + 2] = z;
+
+      fCol.setHex(palette[Math.floor(rnd() * palette.length)]);
+      mCol[i * 3] = fCol.r;
+      mCol[i * 3 + 1] = fCol.g;
+      mCol[i * 3 + 2] = fCol.b;
+      mSeed[i] = rnd() * 6.2831;
+    }
+
+    const millionGeo = new THREE.BufferGeometry();
+    millionGeo.setAttribute("position", new THREE.BufferAttribute(mPos, 3));
+    millionGeo.setAttribute("color", new THREE.BufferAttribute(mCol, 3));
+    millionGeo.setAttribute("aSeed", new THREE.BufferAttribute(mSeed, 1));
+
+    const alphaBoost = profile.tier === "low" ? 0.94 : profile.tier === "mid" ? 0.88 : 0.84;
+    const millionMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      vertexColors: true,
+      uniforms: {
+        uTime: { value: 0 },
+        uPixelRatio: { value: dpr },
+        uAlphaBoost: { value: alphaBoost }
+      },
+      vertexShader: `
+        attribute float aSeed;
+        varying vec3 vColor;
+        varying float vAlpha;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        uniform float uAlphaBoost;
+        void main() {
+          vColor = color;
+          vec3 p = position;
+          p.x += sin(uTime * 1.1 + aSeed) * 0.04;
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          float dist = max(1.0, -mvPosition.z);
+          float nearFade = smoothstep(1.0, 3.6, dist);
+          float farFade = 1.0 - smoothstep(130.0, 235.0, dist);
+          vAlpha = nearFade * farFade * uAlphaBoost;
+          gl_PointSize = clamp((162.0 / dist) * uPixelRatio, 1.35, 4.2);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec2 uv = gl_PointCoord - 0.5;
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float core = smoothstep(0.5, 0.08, d);
+          gl_FragColor = vec4(vColor, core * vAlpha);
+        }
+      `
+    });
+    scene.add(new THREE.Points(millionGeo, millionMat));
+
+    // 6. Farolillos y luciérnagas cálidas
+    const skyLanterns = [];
+    for (let i = 0; i < profile.lanterns; i++) {
+      const z = 14 - rnd() * 125;
+      const cx = pathXAtZ(z);
+      const x = cx + (rnd() - 0.5) * 44;
+      const y = groundYAt(x, z) + 5.0 + rnd() * 17;
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: lanternTex, transparent: true, opacity: 0.82,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      }));
+      sp.position.set(x, y, z);
+      const sc = 0.74 + rnd() * 0.68;
+      sp.scale.set(sc, sc * 1.15, 1);
+      sp.userData = { x, y, speed: 0.22 + rnd() * 0.3, ph: rnd() * Math.PI * 2 };
+      scene.add(sp);
+      skyLanterns.push(sp);
+    }
+
+    const fireflies = [];
+    for (let i = 0; i < profile.fireflies; i++) {
+      const z = 28 - rnd() * 125;
+      const cx = pathXAtZ(z);
+      const x = cx + (rnd() - 0.5) * 32;
+      const y = groundYAt(x, z) + 0.6 + rnd() * 5.2;
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: fireflyTex, transparent: true, opacity: 0.58,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      }));
+      sp.position.set(x, y, z);
+      const sc = 0.14 + rnd() * 0.12;
+      sp.scale.set(sc, sc, 1);
+      sp.userData = { x, y, ph: rnd() * Math.PI * 2 };
+      scene.add(sp);
+      fireflies.push(sp);
+    }
+
+    // 7. Recorrido continuo
+    let drag = false, lastX = 0, yawOffset = 0;
+    window.addEventListener("pointerdown", e => { drag = true; lastX = e.clientX; });
+    window.addEventListener("pointermove", e => {
+      if (!drag) return;
+      yawOffset += (e.clientX - lastX) * 0.0025;
+      lastX = e.clientX;
+    });
+    window.addEventListener("pointerup", () => { drag = false; });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    let frame = 0;
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+      frame++;
+      skyMat.uniforms.uTime.value = t;
+      millionMat.uniforms.uTime.value = t;
+
+      const travel = (t * 2.4) % 92;
+      const camZ = 30 - travel;
+      const camX = pathXAtZ(camZ);
+      const camY = groundYAt(camX, camZ) + 1.5;
+
+      const lookZ = camZ - 16;
+      const lookX = pathXAtZ(lookZ) + Math.sin(t * 0.24) * 0.85 + yawOffset * 4.0;
+      const lookY = groundYAt(lookX, lookZ) + 2.0;
+
+      camera.position.set(camX, camY, camZ);
+      camera.lookAt(lookX, lookY, lookZ);
+
+      if (frame % profile.swayStride === 0) {
+        for (let i = 0; i < placed; i++) {
+          const f = flowerData[i];
+          const dz = f.z - camZ;
+          if (dz > 5.5 || dz < -30) continue;
+          const sway = Math.sin(t * 1.35 + f.phase) * 0.065;
+          dummy.position.set(f.x, f.y, f.z);
+          dummy.scale.set(f.sc, f.sc, f.sc);
+          dummy.rotation.set(sway, f.rotY + sway * 0.25, sway * 0.35);
+          dummy.updateMatrix();
+          flowerInst.setMatrixAt(i, dummy.matrix);
+        }
+        flowerInst.instanceMatrix.needsUpdate = true;
+      }
+
+      for (const lp of lampPosts) {
+        const pulse = 0.68 + 0.16 * Math.sin(t * 2.1 + lp.phase);
+        lp.halo.material.opacity = pulse;
+        lp.pool.material.opacity = 0.24 + 0.08 * Math.sin(t * 2.1 + lp.phase);
+      }
+
+      for (const sl of skyLanterns) {
+        sl.position.y += sl.userData.speed * 0.011;
+        if (sl.position.y > 24) sl.position.y = 5.0;
+        sl.position.x = sl.userData.x + Math.sin(t * 0.55 + sl.userData.ph) * 0.7;
+      }
+
+      for (const ff of fireflies) {
+        ff.position.x = ff.userData.x + Math.sin(t * 0.9 + ff.userData.ph) * 0.5;
+        ff.position.y = ff.userData.y + Math.cos(t * 1.1 + ff.userData.ph) * 0.38;
+        ff.material.opacity = 0.32 + 0.54 * (0.5 + 0.5 * Math.sin(t * 2.4 + ff.userData.ph));
+      }
+
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>
